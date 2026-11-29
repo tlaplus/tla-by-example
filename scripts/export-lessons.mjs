@@ -5,9 +5,6 @@
 //   lessons/<section>/<lesson>/<Module>.tla
 //   lessons/<section>/<lesson>/<Module>.cfg
 //
-// Reuses src/lib/parse-lesson.ts, which needs Node >= 22.18 (built-in
-// TypeScript type stripping) and `npm install` (for gray-matter).
-//
 // Usage: node scripts/export-lessons.mjs [outDir]   (default: ./lessons)
 import fs from "fs";
 import path from "path";

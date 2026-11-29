@@ -24,7 +24,7 @@ npm test          # run jest tests
 npm run build     # static export to out/
 ```
 
-Requires Node.js 20+.
+Requires Node.js 24.
 
 See [the lesson authoring guide](dev/lessons.md) for the Markdown format, lesson registration, expected outcomes, and BlockingQueue source alignment.
 
@@ -42,7 +42,7 @@ In the editor, run **TLA+: Check model with TLC** for the interactive results an
 
 To point the button at a fork or branch (e.g. for a demo), build with `NEXT_PUBLIC_CODESPACES_REPO=owner/repo` and optionally `NEXT_PUBLIC_CODESPACES_REF=branch`.
 
-To export the lessons locally (requires Node.js 22.18+ for TypeScript type stripping):
+To export the lessons locally:
 
 ```bash
 npm run export-lessons

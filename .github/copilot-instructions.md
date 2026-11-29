@@ -11,7 +11,7 @@ npx jest --testNamePattern "unique slugs"       # single test by name
 npm run lint       # ESLint via next lint
 ```
 
-CI runs `npm test` then `npm run build` on Node 20 (ubuntu-latest).
+CI runs `npm test` then `npm run build` on Node.js 24 (ubuntu-latest).
 
 ## Architecture
 

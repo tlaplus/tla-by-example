@@ -3,67 +3,155 @@ name: Deploy to GitHub Pages
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: "17 4 * * 1"
   workflow_dispatch:
+    inputs:
+      runtime:
+        description: "current, latest, an upstream commit SHA, or id:<published runtime ID>"
+        default: latest
+        type: string
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: "pages"
-  cancel-in-progress: true
+  group: pages
+  queue: max
+  cancel-in-progress: false
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+    timeout-minutes: 30
+    outputs:
+      site: ${{ steps.site.outputs.sha }}
+      attempt: ${{ steps.site.outputs.attempt }}
+      runtime: ${{ steps.tlc.outputs.id }}
+      published: ${{ steps.tlc.outputs.published }}
     steps:
-      - name: Checkout
+      - name: Checkout site
         uses: actions/checkout@v4
+        with:
+          # A queued or retried run must not rebuild an older site snapshot.
+          ref: main
+          persist-credentials: false
+      - id: site
+        run: printf 'sha=%s\nattempt=%s\n' "$(git rev-parse HEAD)" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       - name: Checkout Examples repo
         uses: actions/checkout@v4
         with:
           repository: tlaplus/Examples
           path: Examples
+          persist-credentials: false
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+        id: pages
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
-          cache: "npm"
+          node-version: "24"
+          cache: npm
 
-      - name: Configure GitHub Pages
-        uses: actions/configure-pages@v5
-        with:
-          enablement: true
+      - run: npm ci
+      - run: npm test -- --runInBand
 
-      - name: Download latest TLC JAR
-        run: curl -fSL -o public/tlaplus-web-cheerpj.jar https://github.com/FedericoPonzi/tlaplus-web/releases/latest/download/tlaplus-web-cheerpj.jar
-
-      - name: Install dependencies
-        run: npm ci
+      - name: Prepare browser TLC
+        id: tlc
+        env:
+          SELECTION: ${{ github.event_name == 'schedule' && 'latest' || inputs.runtime || 'current' }}
+          TLC_RUNTIME_REPOSITORY: ${{ github.repository }}
+          TLC_SITE_URL: ${{ steps.pages.outputs.base_url }}
+        run: npm run tlc:setup -- "$SELECTION"
 
       - name: Build static site
         env:
-          NEXT_PUBLIC_BASE_PATH: ""
-        run: npm run build
+          NEXT_PUBLIC_BASE_PATH: ${{ steps.pages.outputs.base_path }}
+        run: |
+          npm run build
+          touch out/.nojekyll
 
-      - name: Disable Jekyll processing
-        run: touch ./out/.nojekyll
+      - name: Install Playwright browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Validate the exact export to be deployed
+        env:
+          NEXT_PUBLIC_BASE_PATH: ${{ steps.pages.outputs.base_path }}
+        run: npm run test:e2e
+
+      - name: Upload diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tlc-deploy-diagnostics
+          path: playwright-report/
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: ./out
+          path: out/
+
+      - name: Upload validated runtime
+        if: steps.tlc.outputs.published == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: validated-tlc
+          include-hidden-files: true
+          path: |
+            .tlc/runtime.tar.gz
+            .tlc/manifest.json
+          if-no-files-found: error
+          compression-level: 0
 
   deploy:
+    needs: build
+    runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-    needs: build
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
     steps:
+      - name: Reject deploy-only retries
+        if: github.run_attempt != fromJSON(needs.build.outputs.attempt)
+        run: |
+          echo 'Re-run all jobs to select the current TLC runtime and rebuild the site.' >&2
+          exit 1
+      - uses: actions/download-artifact@v4
+        if: needs.build.outputs.published == 'false'
+        with:
+          name: validated-tlc
+      - name: Publish new immutable runtime bundle
+        if: needs.build.outputs.published == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNTIME: ${{ needs.build.outputs.runtime }}
+          SITE_SHA: ${{ needs.build.outputs.site }}
+        run: |
+          [[ "$RUNTIME" =~ ^[0-9a-f]{64}$ ]]
+          tag="tlc-$RUNTIME"
+          if draft=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft); then
+            if [[ "$draft" == true ]]; then
+              echo "Release $tag is still a draft. Remove the incomplete draft before retrying." >&2
+              exit 1
+            fi
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern manifest.json --output existing.json
+            cmp manifest.json existing.json
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern runtime.tar.gz --output existing.tar.gz
+            cmp runtime.tar.gz existing.tar.gz
+          else
+            gh release create "$tag" runtime.tar.gz manifest.json --repo "$GITHUB_REPOSITORY" \
+              --target "$SITE_SHA" --latest=false --title "Browser TLC $RUNTIME" --notes-file manifest.json
+          fi
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4

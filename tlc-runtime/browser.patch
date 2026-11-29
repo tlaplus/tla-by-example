@@ -1,0 +1,267 @@
+diff --git a/tlatools/org.lamport.tlatools/src/tlc2/TLC.java b/tlatools/org.lamport.tlatools/src/tlc2/TLC.java
+index c5c88f8..35070f9 100644
+--- a/tlatools/org.lamport.tlatools/src/tlc2/TLC.java
++++ b/tlatools/org.lamport.tlatools/src/tlc2/TLC.java
+@@ -1411,7 +1411,6 @@ public class TLC {
+ 					TLCGlobals.mainChecker = new ModelChecker(tool, metadir, stateWriter, deadlock, fromChkpt,
+ 							FPSetFactory.getFPSetInitialized(fpSetConfiguration, metadir, new File(mainFile).getName()),
+ 							startTime);
+-					modelCheckerMXWrapper = new ModelCheckerMXWrapper((ModelChecker) TLCGlobals.mainChecker, this);
+ 					result = TLCGlobals.mainChecker.modelCheck();
+                 } else
+                 {
+diff --git a/tlatools/org.lamport.tlatools/src/tlc2/tool/AbstractChecker.java b/tlatools/org.lamport.tlatools/src/tlc2/tool/AbstractChecker.java
+index 8417f57..0aa2707 100644
+--- a/tlatools/org.lamport.tlatools/src/tlc2/tool/AbstractChecker.java
++++ b/tlatools/org.lamport.tlatools/src/tlc2/tool/AbstractChecker.java
+@@ -491,11 +491,6 @@ public abstract class AbstractChecker
+             }
+         }
+ 
+-        // Wait for all the workers to terminate:
+-        for (int i = 0; i < workers.length; i++)
+-        {
+-            workers[i].join();
+-        }
+ 		if (!this.keepCallStack) {
+ 			// A worker explicitly set an errorCode (without interrupting
+ 			// state-space exploration) and doesn't request to keep the call-stack.
+diff --git a/tlatools/org.lamport.tlatools/src/tlc2/tool/ModelChecker.java b/tlatools/org.lamport.tlatools/src/tlc2/tool/ModelChecker.java
+index fd1a5de..bb75ba0 100644
+--- a/tlatools/org.lamport.tlatools/src/tlc2/tool/ModelChecker.java
++++ b/tlatools/org.lamport.tlatools/src/tlc2/tool/ModelChecker.java
+@@ -984,7 +984,7 @@ public class ModelChecker extends AbstractChecker
+ 
+         for (int i = 0; i < this.workers.length; i++)
+         {
+-            this.workers[i].start();
++            ((Worker) this.workers[i]).run();
+         }
+         return this.workers;
+     }
+diff --git a/tlatools/org.lamport.tlatools/src/tlc2/tool/fp/FPSetFactory.java b/tlatools/org.lamport.tlatools/src/tlc2/tool/fp/FPSetFactory.java
+index 07d3972..c405d48 100644
+--- a/tlatools/org.lamport.tlatools/src/tlc2/tool/fp/FPSetFactory.java
++++ b/tlatools/org.lamport.tlatools/src/tlc2/tool/fp/FPSetFactory.java
+@@ -128,19 +128,8 @@ public abstract class FPSetFactory {
+ 	 */
+ 	public static Future<FPSet> getFPSetInitialized(final FPSetConfiguration fpSetConfiguration, final String metadir,
+ 			final String mainFile) {
+-		final ExecutorService es = Executors.newSingleThreadExecutor();
+-		return es.submit(new Callable<FPSet>() {
+-			@Override
+-			public FPSet call() throws Exception {
+-				try {
+-					final FPSet fpSet = FPSetFactory.getFPSet(fpSetConfiguration);
+-					fpSet.init(TLCGlobals.getNumWorkers(), metadir, mainFile);
+-					return fpSet;
+-				} finally {
+-					es.shutdown();
+-				}
+-			}
+-		});
++		return tlc2.util.CompletedTask.run(() ->
++				getFPSet(fpSetConfiguration).init(TLCGlobals.getNumWorkers(), metadir, mainFile));
+ 	}
+ 
+ 	/**
+diff --git a/tlatools/org.lamport.tlatools/src/tlc2/tool/liveness/LiveCheck.java b/tlatools/org.lamport.tlatools/src/tlc2/tool/liveness/LiveCheck.java
+index ea6fac2..d03e8f5 100644
+--- a/tlatools/org.lamport.tlatools/src/tlc2/tool/liveness/LiveCheck.java
++++ b/tlatools/org.lamport.tlatools/src/tlc2/tool/liveness/LiveCheck.java
+@@ -279,54 +279,19 @@ public class LiveCheck implements ILiveCheck {
+ 		queue.addAll(Arrays.asList(checker));
+ 
+ 		
+-		/*
+-		 * A LiveWorker below can either complete a unit of work a) without finding a
+-		 * liveness violation, b) finds a violation, or c) fails to check because of an
+-		 * exception/error (such as going out of memory). In case an LW fails to check,
+-		 * we still wait for all other LWs to complete. A subset of the LWs might have
+-		 * found a violation. In other words, the OOM of an LW has lower precedence than
+-		 * a violation found by another LW. However, if any LW fails to check, we terminate
+-		 * model checking after all LWs completed.
+-		 */
+-		final int wNum = TLCGlobals.doSequentialLiveness() ? 1 : Math.min(checker.length, TLCGlobals.getNumWorkers());
+-		final ExecutorService pool = Executors.newFixedThreadPool(wNum);
+-		// CS is really just a container around the set of Futures returned by the pool. It saves us from
+-		// creating a low-level array.
+-		final CompletionService<Boolean> completionService = new ExecutorCompletionService<Boolean>(pool);
+-
+-		for (int i = 0; i < wNum; i++) {
+-			completionService.submit(new LiveWorker(tool, i, wNum, this, queue, finalCheck));
+-		}
+-		// Wait for all LWs to complete.
+-		pool.shutdown();
+-		pool.awaitTermination(Long.MAX_VALUE, TimeUnit.DAYS); // wait forever
+-
+-		// Check if any one of the LWs found a violation (ignore failures for now).
+-		ExecutionException ee = null;
+-		for (int i = 0; i < wNum; i++) {
+-			try {
+-				final Future<Boolean> future = completionService.take();
+-				if (future.get()) {
+-					MP.printMessage(EC.TLC_CHECKING_TEMPORAL_PROPS_END,
+-							TLC.convertRuntimeToHumanReadable(System.currentTimeMillis() - startTime));
+-					return EC.TLC_TEMPORAL_PROPERTY_VIOLATED;
+-				}
+-			} catch (final ExecutionException e) {
+-				// handled below!
+-				ee = e;
++		try {
++			if (new LiveWorker(tool, 0, 1, this, queue, finalCheck).call()) {
++				MP.printMessage(EC.TLC_CHECKING_TEMPORAL_PROPS_END,
++						TLC.convertRuntimeToHumanReadable(System.currentTimeMillis() - startTime));
++				return EC.TLC_TEMPORAL_PROPERTY_VIOLATED;
+ 			}
+-		}
+-		// Terminate if any one of the LWs failed c)
+-		if (ee != null) {
+-			final Throwable cause = ee.getCause();
++		} catch (Throwable cause) {
+ 			if (cause instanceof OutOfMemoryError) {
+ 				MP.printError(EC.SYSTEM_OUT_OF_MEMORY_LIVENESS, cause);
+ 			} else if (cause instanceof StackOverflowError) {
+ 				MP.printError(EC.SYSTEM_STACK_OVERFLOW, cause);
+-			} else if (cause != null) {
+-				MP.printError(EC.GENERAL, cause);
+ 			} else {
+-				MP.printError(EC.GENERAL, ee);
++				MP.printError(EC.GENERAL, cause);
+ 			}
+ 			System.exit(1);
+ 		}
+diff --git a/tlatools/org.lamport.tlatools/src/tlc2/tool/liveness/LiveWorker.java b/tlatools/org.lamport.tlatools/src/tlc2/tool/liveness/LiveWorker.java
+index 68c38e1..f9c69e6 100644
+--- a/tlatools/org.lamport.tlatools/src/tlc2/tool/liveness/LiveWorker.java
++++ b/tlatools/org.lamport.tlatools/src/tlc2/tool/liveness/LiveWorker.java
+@@ -829,12 +829,7 @@ public class LiveWorker implements Callable<Boolean> {
+ 		// perform post-hoc property attribution before emitting any output.
+ 		final List<TLCStateInfo> printableStates = new ArrayList<>();
+ 
+-		/*
+-		 * Use a dedicated thread to concurrently search a prefix-path from some
+-		 * initial node to the state identified by <<state, tidx>>.
+-		 */
+-		final ExecutorService executor = Executors.newFixedThreadPool(1);
+-		final Future<List<TLCStateInfo>> future = executor.submit(new Callable<List<TLCStateInfo>>() {
++		final Future<List<TLCStateInfo>> future = tlc2.util.CompletedTask.run(new Callable<List<TLCStateInfo>>() {
+ 			/* (non-Javadoc)
+ 			 * @see java.util.concurrent.Callable#call()
+ 			 */
+@@ -883,10 +878,6 @@ public class LiveWorker implements Callable<Boolean> {
+ 			}
+ 		});
+ 
+-		/*
+-		 * With the executor concurrently working on the prefix, let this thread
+-		 * work on the postfix (cycle).
+-		 */
+ 		final MemIntStack cycleStack = new MemIntStack(liveCheck.getMetaDir(), "cycle");
+ 		GraphNode curNode = dfsPostFix(state, tidx, nodeTbl, cycleStack);
+ 		
+@@ -920,9 +911,6 @@ public class LiveWorker implements Callable<Boolean> {
+ 									// error trace.
+ 		}
+ 
+-		// Wait for the prefix-path to be searched/generated.
+-		// get() is a blocking call that makes this thread wait for the executor
+-		// to finish its job of searching the prefix-path.
+ 		final List<TLCStateInfo> states;
+ 		try {
+ 			states = future.get();
+@@ -933,8 +921,6 @@ public class LiveWorker implements Callable<Boolean> {
+ 				throw (EvalException) ee.getCause();
+ 			}
+ 			throw ee;
+-		} finally {
+-			executor.shutdown();
+ 		}
+ 		
+ 		/*
+diff --git a/tlatools/org.lamport.tlatools/src/tlc2/util/BufferedRandomAccessFile.java b/tlatools/org.lamport.tlatools/src/tlc2/util/BufferedRandomAccessFile.java
+index 25f9e82..616a60c 100644
+--- a/tlatools/org.lamport.tlatools/src/tlc2/util/BufferedRandomAccessFile.java
++++ b/tlatools/org.lamport.tlatools/src/tlc2/util/BufferedRandomAccessFile.java
+@@ -26,7 +26,7 @@ import java.io.IOException;
+  *
+  * @author Allan Heydon
+  */
+-public final class BufferedRandomAccessFile extends java.io.RandomAccessFile {
++public final class BufferedRandomAccessFile extends BrowserRandomAccessFile {
+     // Increase 8k buffer to match modern day hardware? No!!! The implementation
+     // discards the whole buffer each time it seeks to a position outside the
+     // current buffer. It then creates a new buffer, which takes proportionally
+diff --git a/tlatools/org.lamport.tlatools/src/util/TLCRuntime.java b/tlatools/org.lamport.tlatools/src/util/TLCRuntime.java
+index 8f2af71..70aca96 100644
+--- a/tlatools/org.lamport.tlatools/src/util/TLCRuntime.java
++++ b/tlatools/org.lamport.tlatools/src/util/TLCRuntime.java
+@@ -4,7 +4,6 @@ package util;
+ 
+ import java.lang.management.GarbageCollectorMXBean;
+ import java.lang.management.ManagementFactory;
+-import java.lang.management.RuntimeMXBean;
+ import java.util.List;
+ 
+ import javax.management.AttributeNotFoundException;
+@@ -73,35 +72,7 @@ public class TLCRuntime {
+ 	 * @return The non-heap memory JVM memory set with -XX:MaxDirectMemorySize in Bytes
+ 	 */
+ 	public long getNonHeapPhysicalMemory() {
+-		// 64MB by default. This happens to be the JVM default for
+-		// XX:MaxDirectMemorySize if no other value is given.
+-		long l = (64L * 1024L * 1024L);
+-		
+-		final RuntimeMXBean RuntimemxBean = ManagementFactory.getRuntimeMXBean();
+-		final List<String> arguments = RuntimemxBean.getInputArguments();
+-		for (String arg : arguments) {
+-			if (arg.toLowerCase().startsWith("-xx:maxdirectmemorysize")) {
+-				String[] strings = arg.split("=");
+-				String mem = strings[1].toLowerCase();
+-				if (mem.endsWith("g")) {
+-					l = Long.parseLong(mem.substring(0, mem.length() -1));
+-					l = l << 30;
+-					break;
+-				} else if (mem.endsWith("m")) {
+-					l = Long.parseLong(mem.substring(0, mem.length() -1));
+-					l = l << 20;
+-					break;
+-				} else if (mem.endsWith("k")) {
+-					l = Long.parseLong(mem.substring(0, mem.length() -1));
+-					l = l << 10;
+-					break;
+-				} else {
+-					l = Long.parseLong(mem.substring(0, mem.length()));
+-					break;
+-				}
+-			}
+-		}
+-		return l;
++		return 0;
+ 	}
+ 
+ 	/**
+@@ -178,22 +149,8 @@ public class TLCRuntime {
+ 		return ARCH.BIT_32;
+ 	}
+ 
+-	// See java.lang.ProcessHandle.current().pid() or -1 when Java version -lt 9.
+-	@SuppressWarnings({ "unchecked", "rawtypes" })
+ 	public long pid() {
+-		// Once Java9 is minimum BREE, change to:
+-        // return java.lang.ProcessHandle.current().pid();
+-		try {
+-			// Get class.
+-			final ClassLoader classLoader = getClass().getClassLoader();
+-	        final Class aClass = classLoader.loadClass("java.lang.ProcessHandle");
+-	        // Execute static current()
+-	        final Object o = aClass.getMethod("current").invoke(null, (Object[]) null);
+-	        // Execute instance method pid()
+-	        return (long) aClass.getMethod("pid").invoke(o, (Object[]) null);
+-	    } catch (Exception e) {
+-			return -1;
+-		}
++		return -1;
+ 	}
+ 
+ 	public boolean isThroughputOptimizedGC() {

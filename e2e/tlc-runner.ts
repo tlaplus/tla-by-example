@@ -1,59 +1,39 @@
-import type { Page } from "@playwright/test";
+import { execFile } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 
-/**
- * Drives the real in-browser TLC worker (`public/tlc-worker.html`) — the same
- * CheerpJ runtime + jar the app uses — from within the app origin.
- *
- * `page` must already be navigated to the app (e.g. `await page.goto("/")`) so
- * that the worker iframe is same-origin. Returns the raw TLC output string.
- *
- * A fresh Playwright page should be used per call: CheerpJ does not reliably
- * support many runtime initialisations within a single page.
- */
-export async function runTlcInBrowser(page: Page, spec: string, cfg: string): Promise<string> {
-  return page.evaluate(
-    ({ spec, cfg }) =>
-      new Promise<string>((resolve) => {
-        const iframe = document.createElement("iframe");
-        iframe.style.display = "none";
-        let done = false;
-        function onMsg(ev: MessageEvent) {
-          if (ev.source !== iframe.contentWindow) return; // ignore the app's own worker
-          const d = ev.data;
-          if (!d || !d.type) return;
-          if (d.type === "ready") {
-            iframe.contentWindow!.postMessage(
-              { type: "run", spec, cfg, workers: 1, checkDeadlock: true, extraModules: [] },
-              "*",
-            );
-          } else if (d.type === "result") {
-            if (done) return;
-            done = true;
-            window.removeEventListener("message", onMsg);
-            iframe.remove();
-            resolve(d.output as string);
-          } else if (d.type === "error") {
-            if (done) return;
-            done = true;
-            window.removeEventListener("message", onMsg);
-            iframe.remove();
-            resolve("INIT ERROR: " + d.message);
-          }
-        }
-        window.addEventListener("message", onMsg);
-        iframe.src = "/tlc-worker.html";
-        document.body.appendChild(iframe);
-      }),
-    { spec, cfg },
-  );
+type Module = { name: string; content: string };
+const jar = resolve(".tlc/bundle/tla2tools.jar");
+
+export async function runJvmTlc(spec: string, config: string, modules: Module[] = []) {
+  const dir = await mkdtemp(join(tmpdir(), "tla-lesson-"));
+  try {
+    const name = spec.match(/^-{4,}\s+MODULE\s+(\w+)\s+-{4,}/m)?.[1];
+    if (!name) throw new Error("Missing test model name.");
+    await Promise.all([
+      writeFile(join(dir, `${name}.tla`), spec),
+      writeFile(join(dir, `${name}.cfg`), config),
+      ...modules.map((module) => writeFile(join(dir, module.name), module.content)),
+    ]);
+    return await new Promise<{ exitCode: number; output: string }>((resolve, reject) => {
+      execFile("java", [
+        "-XX:+UseParallelGC", "-jar", jar, "-workers", "1",
+        "-noGenerateSpecTE", "-metadir", join(dir, "states"), name,
+      ], { cwd: dir, timeout: 90_000 }, (error, stdout, stderr) => {
+        if (error && typeof error.code !== "number") reject(error);
+        else resolve({ exitCode: Number(error?.code ?? 0), output: stdout + stderr });
+      });
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
-/** Classify a raw TLC output string into the outcome dimensions the suite asserts on. */
-export function classifyTlcOutput(output: string): { violated: boolean; completed: boolean } {
+export function classifyTlcOutput(output: string) {
   return {
-    // A counterexample: an invariant/property violation or a deadlock.
-    violated: /is violated|Deadlock reached/.test(output),
-    // A clean, exhaustive exploration with no error.
+    violated: /\b(?:is|was|were) violated\b|Deadlock reached/.test(output),
     completed: /Model checking completed/.test(output),
+    distinct: [...output.matchAll(/\b([\d,]+) distinct states found/g)].at(-1)?.[1],
   };
 }

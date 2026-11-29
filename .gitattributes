@@ -1,0 +1,4 @@
+tlc-runtime/** text eol=lf
+tlc-runtime/browser.patch -text !eol -whitespace
+scripts/build-tlc-runtime.sh text eol=lf
+scripts/tlc-runtime.mjs text eol=lf

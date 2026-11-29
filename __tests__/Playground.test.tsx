@@ -11,7 +11,7 @@ import { CODESPACES_URL } from "@/lib/vscode-handoff";
 // jest-environment-jsdom lacks TextEncoder, which browsers have.
 Object.assign(globalThis, { TextEncoder });
 
-// CodeMirror and CheerpJ need a real browser; neither matters for the handoff.
+// CodeMirror and the TLC runtime need a real browser; neither matters for the handoff.
 jest.mock("next/dynamic", () => () => () => null);
 jest.mock("@/lib/useTlcRunner", () => ({
   useTlcRunner: () => ({

@@ -1,21 +1,17 @@
 import { defineConfig, devices } from "@playwright/test";
 
-/**
- * E2E config for the in-browser TLC checker.
- *
- * These tests run TLC inside a real browser via CheerpJ, so they need a browser
- * and network access (CheerpJ downloads its runtime from a CDN at load time).
- * They are intentionally kept separate from the jsdom `npm test` unit suite.
- */
+const basePath = process.env.NEXT_PUBLIC_BASE_PATH || "";
+const baseURL = "http://127.0.0.1:3099";
+
 export default defineConfig({
   testDir: "./e2e",
-  timeout: 5 * 60 * 1000,
-  expect: { timeout: 4 * 60 * 1000 },
+  timeout: 180_000,
+  expect: { timeout: 120_000 },
   fullyParallel: false,
   workers: 1,
   reporter: [["list"], ["html", { open: "never" }]],
   use: {
-    baseURL: "http://localhost:3000",
+    baseURL,
     headless: true,
     trace: "retain-on-failure",
   },
@@ -23,9 +19,7 @@ export default defineConfig({
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },
   ],
   webServer: {
-    command: "npm run dev",
-    url: "http://localhost:3000",
-    reuseExistingServer: !process.env.CI,
-    timeout: 120 * 1000,
+    command: "node e2e/serve-export.mjs",
+    url: `${baseURL}${basePath}/`,
   },
 });

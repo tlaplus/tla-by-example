@@ -49,7 +49,7 @@ TLC reports that `NotSolved` is violated and shows a trace ending with `big = 4`
 
 ## Understanding the TLC Output
 
-TLC runs **in your browser** via CheerpJ's Java runtime; your spec and configuration are not submitted to a model-checking server. The runtime itself is downloaded from a CDN. After clicking Run TLC, you'll see output like the following. Version details and source locations may differ:
+TLC runs **in your browser** using WebAssembly; your spec and configuration are not submitted to a model-checking server. The runtime is downloaded from this site. After clicking Run TLC, you'll see output like the following. Version details and source locations may differ:
 
 ### Header
 

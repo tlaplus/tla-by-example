@@ -61,7 +61,7 @@ export default function TlcOutputPanel({ runner }: TlcOutputPanelProps) {
       </button>
       {runner.outputOpen && (
         <div className="flex-1 min-h-0 overflow-auto px-3 pb-2">
-          <pre className="text-xs font-mono text-gray-700 whitespace-pre-wrap leading-relaxed">
+          <pre aria-label="TLC output" className="text-xs font-mono text-gray-700 whitespace-pre-wrap leading-relaxed">
             {runner.rawOutput || "Press ▶ Run TLC to check the model."}
           </pre>
         </div>

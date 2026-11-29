@@ -12,33 +12,31 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Checkout Examples repo
         uses: actions/checkout@v4
         with:
           repository: tlaplus/Examples
           path: Examples
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '24'
-          cache: 'npm'
+          node-version: "24"
+          cache: npm
 
-      - name: Download latest TLC JAR
-        run: curl -fSL -o public/tlaplus-web-cheerpj.jar https://github.com/FedericoPonzi/tlaplus-web/releases/latest/download/tlaplus-web-cheerpj.jar
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Run tests
-        run: npm test
-
-      - name: Build
-        run: npm run build
+      - run: npm ci
+      - run: npm test -- --runInBand
+      - name: Prepare browser TLC
+        run: npm run tlc:setup
+      - run: npm run build
 
       - name: Upload build preview
         if: github.event_name == 'pull_request'
@@ -48,41 +46,10 @@ jobs:
           path: out/
           retention-days: 14
 
-  # In-browser TLC regression suite: runs every lesson (that declares an
-  # `expect` outcome) through the real CheerpJ worker and asserts the result.
-  # Needs a real browser + network (CheerpJ CDN). Runs on PRs (so changes can
-  # be validated before merge) and on merges to main.
-  e2e:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Checkout Examples repo
-        uses: actions/checkout@v4
-        with:
-          repository: tlaplus/Examples
-          path: Examples
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: 'npm'
-
-      - name: Download latest TLC JAR
-        run: curl -fSL -o public/tlaplus-web-cheerpj.jar https://github.com/FedericoPonzi/tlaplus-web/releases/latest/download/tlaplus-web-cheerpj.jar
-
-      - name: Install dependencies
-        run: npm ci
-
       - name: Install Playwright browser
         run: npx playwright install --with-deps chromium
-
-      - name: Run lesson regression suite
+      - name: Check static export with browser and JVM TLC
         run: npm run test:e2e
-
       - name: Upload Playwright report on failure
         if: failure()
         uses: actions/upload-artifact@v4
